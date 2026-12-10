@@ -21,8 +21,11 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$repo" show -s --format
 export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a %b %d %T UTC %Y')"
 export KBUILD_BUILD_USER=kebab KBUILD_BUILD_HOST=kernel-build KBUILD_BUILD_VERSION=1
 
-mkdir -- "$2"
-destination="$(cd "$2" && pwd)"
+destination="$(realpath -m -- "$2")"
+case "$destination/" in
+    "$repo/"*) echo 'Choose a build directory outside the source checkout' >&2; exit 2 ;;
+esac
+mkdir -- "$destination"
 source_dir="$destination/work/source"
 objects="$destination/work/objects"
 modules="$destination/work/modules"

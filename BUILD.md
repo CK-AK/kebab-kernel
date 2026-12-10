@@ -7,7 +7,7 @@ JOBS=8 build/bundle stable /path/to/new-build-directory
 JOBS=8 build/bundle development /path/to/another-new-build-directory
 ```
 
-The builder archives the selected Git commit and compiles it with Kbuild in an isolated work directory. It selects `HEAD` by default and accepts `KERNEL_REF` for a local commit or tag. The output directory must be new. Allow several GiB for the source, objects and modules. On an ARM64 host use `CROSS_COMPILE=` with a native toolchain. On a cross-build host the default prefix is `aarch64-linux-gnu-`.
+The builder archives the selected Git commit and compiles it with Kbuild in an isolated work directory. It selects `HEAD` by default and accepts `KERNEL_REF` for a local commit or tag. Use a new output directory outside the source checkout. Allow several GiB for the source, objects and modules. On an ARM64 host use `CROSS_COMPILE=` with a native toolchain. On a cross-build host the default prefix is `aarch64-linux-gnu-`.
 
 The stable profile uses `configs/kebab-deployed.config`. The development profile uses the tracked `.config`, enables the configuration's BinderFS setting and appends `-dev.<commit>` to the configured local version. Both configs remain complete files. The builder records the input configuration hash and exports the effective post-Kconfig configuration.
 
