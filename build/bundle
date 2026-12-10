@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C TZ=UTC
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ $# != 2 ]]; then
+    echo 'Usage: build/bundle {stable|development} NEW_OUTPUT_DIRECTORY' >&2
+    exit 2
+fi
+profile="$1"
+case "$profile" in
+    stable) config_path=configs/kebab-deployed.config ;;
+    development) config_path=.config ;;
+    *) echo "Unknown profile: $profile" >&2; exit 2 ;;
+esac
+
+revision="$(git -C "$repo" rev-parse --verify "${KERNEL_REF:-HEAD}^{commit}")"
+short_revision="${revision:0:12}"
+export ARCH=arm64 CROSS_COMPILE="${CROSS_COMPILE-aarch64-linux-gnu-}"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$repo" show -s --format=%ct "$revision")}"
+export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@$SOURCE_DATE_EPOCH" '+%a %b %d %T UTC %Y')"
+export KBUILD_BUILD_USER=kebab KBUILD_BUILD_HOST=kernel-build KBUILD_BUILD_VERSION=1
+
+mkdir -- "$2"
+destination="$(cd "$2" && pwd)"
+source_dir="$destination/work/source"
+objects="$destination/work/objects"
+modules="$destination/work/modules"
+bundle="$destination/bundle"
+mkdir -p -- "$source_dir" "$objects" "$modules" "$bundle"
+
+# Archive the selected commit so generated files and editor changes stay outside the build.
+git -C "$repo" archive "$revision" | tar -xf - -C "$source_dir"
+# Kbuild's O= check requires a source tree without a root .config.
+mv -- "$source_dir/.config" "$destination/work/current.config"
+config="$source_dir/$config_path"
+if [[ "$profile" == development ]]; then
+    config="$destination/work/current.config"
+fi
+cp -- "$config" "$objects/.config"
+
+local_version="$(sed -n 's/^CONFIG_LOCALVERSION="\(.*\)"$/\1/p' "$objects/.config")"
+[[ -n "$local_version" ]] || { echo 'Missing CONFIG_LOCALVERSION' >&2; exit 1; }
+if [[ "$profile" == development ]]; then
+    "$source_dir/scripts/config" --file "$objects/.config" \
+        --set-str LOCALVERSION "$local_version-dev.$short_revision"
+fi
+
+compiler="${CROSS_COMPILE}gcc"
+make_args=(-C "$source_dir" "O=$objects" "KCONFIG_CONFIG=$objects/.config" LOCALVERSION= "CC=$compiler")
+if command -v ccache >/dev/null; then
+    make_args+=("CC=ccache $compiler")
+fi
+make "${make_args[@]}" olddefconfig
+targets=(Image qcom/sm8250-oneplus-kebab.dtb modules)
+if [[ "$profile" == development ]]; then
+    targets+=(qcom/sm8250-oneplus-kebab-dp-test.dtb)
+fi
+make -j"${JOBS:-$(nproc)}" "${make_args[@]}" "${targets[@]}"
+release="$(cat "$objects/include/config/kernel.release")"
+make -j"${JOBS:-$(nproc)}" "${make_args[@]}" \
+    "INSTALL_MOD_PATH=$modules" INSTALL_MOD_STRIP=1 modules_install
+test -s "$modules/lib/modules/$release/modules.dep"
+first_module="$(find "$modules/lib/modules/$release" -name '*.ko' -print -quit)"
+test -n "$first_module"
+
+gzip -n -c -- "$objects/arch/arm64/boot/Image" > "$bundle/Image.gz"
+dtbs="$objects/arch/arm64/boot/dts/qcom"
+cp -- "$dtbs/sm8250-oneplus-kebab.dtb" "$bundle/"
+if [[ "$profile" == development ]]; then
+    mkdir -- "$bundle/experimental"
+    cp -- "$dtbs/sm8250-oneplus-kebab-dp-test.dtb" "$bundle/experimental/"
+fi
+cp -- "$objects/.config" "$bundle/kernel.config"
+
+tar_options=(--sort=name --format=gnu "--mtime=@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner)
+tar "${tar_options[@]}" -C "$modules" \
+    --exclude="lib/modules/$release/build" --exclude="lib/modules/$release/source" \
+    -cf - "lib/modules/$release" | gzip -n > "$bundle/modules-$release.tar.gz"
+
+python3 "$repo/build/manifest.py" "$bundle" "$modules" "$config" "$revision" \
+    "$profile" "$release" "$SOURCE_DATE_EPOCH" "$compiler" "${CROSS_COMPILE}ld"
+(
+    cd "$bundle"
+    find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+)
+archive="$destination/kebab-$release.tar.gz"
+tar "${tar_options[@]}" -C "$bundle" -cf - . | gzip -n > "$archive.part"
+mv -- "$archive.part" "$archive"
+printf '\nKernel bundle: %s\n' "$archive"
